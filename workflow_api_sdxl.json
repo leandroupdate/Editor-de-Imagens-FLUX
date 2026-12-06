@@ -1,0 +1,315 @@
+{
+  "418": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "exemplo.png"
+    },
+    "_meta": {
+      "title": "Imagem para editar"
+    }
+  },
+  "319": {
+    "class_type": "ImageScaleToTotalPixels",
+    "inputs": {
+      "image": [
+        "418",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "megapixels": 2,
+      "resolution_steps": 1
+    },
+    "_meta": {
+      "title": "Reduzir p/ megapixels"
+    }
+  },
+  "368": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "366:390",
+        0
+      ],
+      "vae": [
+        "340",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "420:416": {
+    "class_type": "UpscaleModelLoader",
+    "inputs": {
+      "model_name": "2xLexicaRRDBNet_Sharp.pth"
+    },
+    "_meta": {
+      "title": "Modelo de upscale"
+    }
+  },
+  "420:417": {
+    "class_type": "ImageUpscaleWithModel",
+    "inputs": {
+      "upscale_model": [
+        "420:416",
+        0
+      ],
+      "image": [
+        "368",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Upscale 2x"
+    }
+  },
+  "435:423": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "420:417",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Tamanho do resultado final"
+    }
+  },
+  "435:424": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "418",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": [
+        "435:423",
+        0
+      ],
+      "height": [
+        "435:423",
+        1
+      ],
+      "crop": "disabled"
+    },
+    "_meta": {
+      "title": "Original no tamanho do resultado"
+    }
+  },
+  "435:422": {
+    "class_type": "UltralyticsDetectorProvider",
+    "inputs": {
+      "model_name": "bbox/face_yolov8m.pt"
+    },
+    "_meta": {
+      "title": "Detector de rosto"
+    }
+  },
+  "435:425": {
+    "class_type": "BboxDetectorCombined_v2",
+    "inputs": {
+      "bbox_detector": [
+        "435:422",
+        0
+      ],
+      "image": [
+        "435:424",
+        0
+      ],
+      "threshold": 0.5,
+      "dilation": -10
+    },
+    "_meta": {
+      "title": "Máscara do rosto (original)"
+    }
+  },
+  "435:428": {
+    "class_type": "SolidMask",
+    "inputs": {
+      "value": 0,
+      "width": [
+        "435:423",
+        0
+      ],
+      "height": [
+        "435:423",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Máscara vazia"
+    }
+  },
+  "435:429": {
+    "class_type": "MaskComposite",
+    "inputs": {
+      "destination": [
+        "435:428",
+        0
+      ],
+      "source": [
+        "435:425",
+        0
+      ],
+      "x": 0,
+      "y": 120,
+      "operation": "add"
+    },
+    "_meta": {
+      "title": "Descer máscara (corta testa/tiara)"
+    }
+  },
+  "435:430": {
+    "class_type": "MaskComposite",
+    "inputs": {
+      "destination": [
+        "435:425",
+        0
+      ],
+      "source": [
+        "435:429",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "operation": "multiply"
+    },
+    "_meta": {
+      "title": "Interseção (rosto sem a parte de cima)"
+    }
+  },
+  "435:426": {
+    "class_type": "ImpactGaussianBlurMask",
+    "inputs": {
+      "mask": [
+        "435:430",
+        0
+      ],
+      "kernel_size": 51,
+      "sigma": 20
+    },
+    "_meta": {
+      "title": "Suavizar borda"
+    }
+  },
+  "435:427": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "420:417",
+        0
+      ],
+      "source": [
+        "435:424",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "435:426",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Colar rosto original no resultado"
+    }
+  },
+  "414": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "435:427",
+        0
+      ],
+      "filename_prefix": "flux2_edit"
+    },
+    "_meta": {
+      "title": "Salvar imagem editada"
+    }
+  },
+  "340": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": ""
+    }
+  },
+  "367": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "340",
+        1
+      ],
+      "text": ""
+    }
+  },
+  "365": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "340",
+        1
+      ],
+      "text": ""
+    }
+  },
+  "369": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "model": [
+        "340",
+        0
+      ],
+      "clip": [
+        "340",
+        1
+      ],
+      "lora_name": "",
+      "strength_model": 1.0,
+      "strength_clip": 1.0
+    }
+  },
+  "323:384": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "319",
+        0
+      ],
+      "vae": [
+        "340",
+        2
+      ]
+    }
+  },
+  "366:390": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "340",
+        0
+      ],
+      "positive": [
+        "367",
+        0
+      ],
+      "negative": [
+        "365",
+        0
+      ],
+      "latent_image": [
+        "323:384",
+        0
+      ],
+      "seed": 0,
+      "steps": 25,
+      "cfg": 5.0,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 0.35
+    }
+  }
+}

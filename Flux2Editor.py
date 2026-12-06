@@ -91,26 +91,84 @@ def unique_path(path: Path) -> Path:
             return candidate
         n += 1
 
-def load_workflow():
-    with open(WORKFLOW_FILE, "r", encoding="utf-8") as f:
+DEFAULT_DIFFUSION_MODEL = "flux-2-klein-9b-fp8.safetensors"
+
+def klein_variant(name):
+    import re
+    name = Path(name).name.lower()
+    if "klein" not in name:
+        return None
+    match = re.search(r"(?<![0-9])(4|9)b(?![a-z0-9])", name)
+    return match.group(1) if match else None
+
+def available_klein_models(comfy_dir):
+    root = normalize_comfy_dir(comfy_dir) / "models"
+    found = set()
+    for sub in ("diffusion_models", "unet"):
+        folder = root / sub
+        if folder.is_dir():
+            for file in folder.rglob("*"):
+                if file.is_file() and file.suffix.lower() in (".safetensors", ".ckpt", ".pt", ".pth") and klein_variant(file.name):
+                    found.add(file.relative_to(folder).as_posix())
+    return sorted(found, key=str.casefold)
+
+def klein_encoder(comfy_dir, model):
+    if klein_variant(model) != "4":
+        return "qwen_3_8b_fp8mixed.safetensors"
+    root = normalize_comfy_dir(comfy_dir) / "models"
+    names = ("qwen_3_4b.safetensors", "qwen3_4b_fp8_scaled.safetensors")
+    for name in names:
+        if any((root / folder / name).is_file() for folder in ("text_encoders", "clip")):
+            return name
+    raise ValueError("Modelo Klein 4B selecionado, mas o text encoder Qwen3 4B não foi encontrado.")
+
+def list_model_files(comfy_dir, folder_name):
+    folder = normalize_comfy_dir(comfy_dir) / "models" / folder_name
+    if not folder.is_dir():
+        return []
+    return sorted((f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file() and f.suffix.lower() in (".safetensors", ".ckpt", ".pt", ".pth")), key=str.casefold)
+
+def load_workflow(architecture="flux"):
+    path = APP_DIR / "workflow_api_sdxl.json" if architecture == "sdxl" else WORKFLOW_FILE
+    with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 def build_workflow(template, p, image_name):
     wf = copy.deepcopy(template)
-    wf["418"]["inputs"]["image"] = image_name
-    wf["319"]["inputs"]["megapixels"] = float(p["megapixels"])
-    wf["367"]["inputs"]["text"] = p["prompt"]
-    wf["366:386"]["inputs"]["noise_seed"] = int(p["seed"])
-    wf["366:388"]["inputs"]["steps"] = int(p["steps"])
-    wf["366:385"]["inputs"]["cfg"] = float(p["cfg"])
-    wf["366:391"]["inputs"]["sampler_name"] = p["sampler"]
-
-    if p["use_lora"]:
-        wf["369"]["inputs"]["lora_name"] = p["lora_name"]
-        wf["369"]["inputs"]["strength_model"] = float(p["lora_strength"])
+    if p.get("architecture", "flux") == "sdxl":
+        wf["340"]["inputs"]["ckpt_name"] = p["diffusion_model"]
+        wf["418"]["inputs"]["image"] = image_name
+        wf["319"]["inputs"]["megapixels"] = float(p["megapixels"])
+        wf["367"]["inputs"]["text"] = p["prompt"]
+        wf["365"]["inputs"]["text"] = p.get("negative_prompt", "")
+        wf["366:390"]["inputs"].update(seed=int(p["seed"]), steps=int(p["steps"]), cfg=float(p["cfg"]), sampler_name=p["sampler"], denoise=float(p.get("denoise", 0.35)))
+        if p["use_lora"]:
+            wf["369"]["inputs"].update(lora_name=p["lora_name"], strength_model=float(p["lora_strength"]), strength_clip=float(p["lora_strength"]))
+            wf["366:390"]["inputs"]["model"] = ["369", 0]
+            wf["367"]["inputs"]["clip"] = ["369", 1]
+            wf["365"]["inputs"]["clip"] = ["369", 1]
+        else:
+            wf.pop("369", None)
     else:
-        wf.pop("369", None)
-        wf["366:385"]["inputs"]["model"] = ["340", 0]
+        model = p.get("diffusion_model", DEFAULT_DIFFUSION_MODEL)
+        if not klein_variant(model):
+            raise ValueError("Selecione um modelo FLUX.2 Klein 4B ou 9B compatível.")
+        wf["340"]["inputs"]["unet_name"] = model
+        wf["341"]["inputs"]["clip_name"] = klein_encoder(p.get("comfy_dir", DEFAULT_COMFY_DIR), model)
+        wf["418"]["inputs"]["image"] = image_name
+        wf["319"]["inputs"]["megapixels"] = float(p["megapixels"])
+        wf["367"]["inputs"]["text"] = p["prompt"]
+        wf["366:386"]["inputs"]["noise_seed"] = int(p["seed"])
+        wf["366:388"]["inputs"]["steps"] = int(p["steps"])
+        wf["366:385"]["inputs"]["cfg"] = float(p["cfg"])
+        wf["366:391"]["inputs"]["sampler_name"] = p["sampler"]
+
+        if p["use_lora"]:
+            wf["369"]["inputs"]["lora_name"] = p["lora_name"]
+            wf["369"]["inputs"]["strength_model"] = float(p["lora_strength"])
+        else:
+            wf.pop("369", None)
+            wf["366:385"]["inputs"]["model"] = ["340", 0]
 
     result = ["368", 0]
     if p["use_upscale"]:
@@ -266,7 +324,7 @@ class BatchWorker(QThread):
         try:
             client = ComfyClient(comfy_dir=self.settings.get("comfy_dir", str(DEFAULT_COMFY_DIR)))
             client.ensure_server(self.status.emit)
-            template = load_workflow()
+            template = load_workflow(self.settings.get("architecture", "flux"))
             self.output_dir.mkdir(parents=True, exist_ok=True)
             output_relatives = [
                 Path(self.relative_paths.get(str(Path(item).resolve()), Path(item).name))
@@ -577,7 +635,7 @@ class MainWindow(QMainWindow):
 
         header = QHBoxLayout()
         title_col = QVBoxLayout()
-        title = QLabel("FLUX.2 KLEIN 9B")
+        title = QLabel("FLUX.2 KLEIN / SDXL")
         title.setObjectName("appTitle")
         subtitle = QLabel("EDITOR DE IMAGENS  •  RESTAURAÇÃO E EDIÇÃO COM INTELIGÊNCIA ARTIFICIAL")
         subtitle.setObjectName("subtitle")
@@ -641,6 +699,40 @@ class MainWindow(QMainWindow):
         self.preset.addItems(self.presets.keys())
         preset_row.addWidget(self.preset, 1)
         prompt_layout.addLayout(preset_row)
+        model_group = QGroupBox("ARQUITETURA / CHECKPOINT")
+        model_grid = QGridLayout(model_group)
+        self.diffusion_model = QComboBox()
+        self.diffusion_model.setMinimumWidth(0)
+        self.diffusion_model.setToolTip("Modelos FLUX.2 Klein encontrados em models/diffusion_models e models/unet.")
+        self.refresh_models_btn = QPushButton("Atualizar")
+        self.architecture = QComboBox()
+        self.architecture.addItem("FLUX.2 Klein", "flux")
+        self.architecture.addItem("SDXL / XL", "sdxl")
+        self.architecture.setCurrentIndex(1 if self.app_config.get("architecture") == "sdxl" else 0)
+        model_grid.addWidget(QLabel("Arquitetura:"), 0, 0)
+        model_grid.addWidget(self.architecture, 0, 1, 1, 2)
+        model_grid.addWidget(QLabel("Checkpoint:"), 1, 0)
+        model_grid.addWidget(self.diffusion_model, 1, 1)
+        model_grid.addWidget(self.refresh_models_btn, 1, 2)
+        model_grid.setColumnStretch(1, 1)
+        self.model_note = QLabel("Klein 4B ou 9B. O text encoder é ajustado automaticamente.")
+        self.model_note.setWordWrap(True)
+        self.model_note.setObjectName("muted")
+        model_grid.addWidget(self.model_note, 2, 0, 1, 3)
+        self.denoise_label = QLabel("Intensidade SDXL:")
+        self.denoise = QDoubleSpinBox()
+        self.denoise.setRange(0.05, 1.0)
+        self.denoise.setSingleStep(0.05)
+        self.denoise.setValue(0.35)
+        model_grid.addWidget(self.denoise_label, 3, 0)
+        model_grid.addWidget(self.denoise, 3, 1, 1, 2)
+        self.negative_label = QLabel("Prompt negativo:")
+        self.negative_prompt = QLineEdit()
+        model_grid.addWidget(self.negative_label, 4, 0)
+        model_grid.addWidget(self.negative_prompt, 4, 1, 1, 2)
+        left_layout.addWidget(model_group)
+
+
         left_layout.addWidget(prompt_group)
 
         self.options_dialog = QDialog(self)
@@ -725,6 +817,17 @@ class MainWindow(QMainWindow):
         comfy_layout.addWidget(self.comfy_dir_edit, 1)
         comfy_layout.addWidget(self.comfy_browse_btn)
         options_layout.addWidget(comfy_group)
+        self.current_architecture = None
+        self.refresh_diffusion_models()
+        self.architecture.currentIndexChanged.connect(self.change_architecture)
+        self.refresh_models_btn.clicked.connect(self.refresh_diffusion_models)
+        self.diffusion_model.currentTextChanged.connect(self.on_diffusion_model_changed)
+        self.comfy_dir_edit.editingFinished.connect(self.refresh_diffusion_models)
+        for widget in (self.steps, self.cfg, self.lora_strength, self.denoise):
+            widget.editingFinished.connect(self.save_architecture_options)
+        self.use_lora.clicked.connect(self.save_architecture_options)
+        self.lora.activated.connect(self.save_architecture_options)
+        self.negative_prompt.editingFinished.connect(self.save_architecture_options)
         options_note = QLabel("Selecione a pasta principal do ComfyUI, onde fica o arquivo main.py.")
         options_note.setObjectName("muted")
         options_layout.addWidget(options_note)
@@ -789,6 +892,9 @@ class MainWindow(QMainWindow):
         self.open_output_btn = QPushButton("Abrir pasta de saída")
         footer.addWidget(self.start_btn)
         footer.addWidget(self.stop_btn)
+        self.defaults_btn=QPushButton("Restaurar padrões")
+        self.defaults_btn.clicked.connect(self.restore_defaults)
+        footer.addWidget(self.defaults_btn)
         footer.addStretch(1)
         footer.addWidget(self.open_output_btn)
         root.addLayout(footer)
@@ -921,6 +1027,90 @@ class MainWindow(QMainWindow):
             self.output_dir.setText(folder)
             self.save_output_dir()
 
+    def restore_defaults(self):
+        if getattr(self,"worker",None) and self.worker.isRunning(): return
+        if QMessageBox.question(self,"Restaurar padrões","Restaurar os parâmetros de geração? Fotos, pastas e prompt serão preservados.") != QMessageBox.StandardButton.Yes: return
+        xl=self.architecture.currentData()=="sdxl"
+        self.steps.setValue(25 if xl else 6)
+        self.cfg.setValue(5 if xl else 1)
+        self.mp.setValue(2)
+        self.sampler.setCurrentText("euler")
+        self.random_seed.setChecked(True)
+        self.seed.setText("105160417193334")
+        self.lora_strength.setValue(1)
+        self.use_lora.setChecked(not xl)
+        self.lora.setCurrentText("" if xl else "Flux2-Klein-Image-RestoreV1.safetensors")
+        self.denoise.setValue(.35)
+        self.negative_prompt.clear()
+        self.use_upscale.setChecked(True)
+        self.paste_face.setChecked(True)
+        self.face_y.setValue(120)
+        self.face_threshold.setValue(.5)
+        self.face_blur.setValue(20)
+        if not xl and self.diffusion_model.findText(DEFAULT_DIFFUSION_MODEL)>=0: self.diffusion_model.setCurrentText(DEFAULT_DIFFUSION_MODEL)
+        self.save_architecture_options()
+
+    def save_architecture_options(self):
+        mode = self.current_architecture
+        if mode is None:
+            return
+        self.app_config.setdefault("architecture_options", {})[mode] = {
+            "model": self.diffusion_model.currentText(), "steps": self.steps.value(),
+            "cfg": self.cfg.value(), "use_lora": self.use_lora.isChecked(),
+            "lora": self.lora.currentText(), "lora_strength": self.lora_strength.value(),
+            "denoise": self.denoise.value(), "negative": self.negative_prompt.text()
+        }
+        save_app_config(self.app_config)
+
+    def change_architecture(self, *_):
+        self.save_architecture_options()
+        self.refresh_diffusion_models()
+
+    def refresh_diffusion_models(self, *_):
+        mode = self.architecture.currentData()
+        previous = self.current_architecture
+        changed = previous != mode
+        root = self.comfy_dir_edit.text().strip() or DEFAULT_COMFY_DIR
+        saved = self.app_config.get("architecture_options", {}).get(mode, {})
+        wanted = saved.get("model", self.app_config.get("diffusion_model", DEFAULT_DIFFUSION_MODEL)) if changed else self.diffusion_model.currentText()
+        names = list_model_files(root, "checkpoints") if mode == "sdxl" else available_klein_models(root)
+        self.diffusion_model.blockSignals(True)
+        self.diffusion_model.clear()
+        self.diffusion_model.addItems(names)
+        if wanted in names:
+            self.diffusion_model.setCurrentText(wanted)
+        elif mode == "flux" and DEFAULT_DIFFUSION_MODEL in names:
+            self.diffusion_model.setCurrentText(DEFAULT_DIFFUSION_MODEL)
+        self.diffusion_model.blockSignals(False)
+        self.diffusion_model.setToolTip("Checkpoints SDXL em models/checkpoints" if mode == "sdxl" else "Modelos Klein em models/diffusion_models e models/unet")
+        loras = list_model_files(root, "loras")
+        wanted_lora = saved.get("lora", "Flux2-Klein-Image-RestoreV1.safetensors" if mode == "flux" else "") if changed else self.lora.currentText()
+        self.lora.clear()
+        self.lora.addItems(loras)
+        if wanted_lora in loras:
+            self.lora.setCurrentText(wanted_lora)
+        if changed:
+            self.steps.setValue(saved.get("steps", 25 if mode == "sdxl" else 6))
+            self.cfg.setValue(saved.get("cfg", 5.0 if mode == "sdxl" else 1.0))
+            self.use_lora.setChecked(saved.get("use_lora", mode == "flux") and bool(loras))
+            self.lora_strength.setValue(saved.get("lora_strength", 1.0))
+            self.denoise.setValue(saved.get("denoise", 0.35))
+            self.negative_prompt.setText(saved.get("negative", ""))
+        for widget in (self.denoise_label, self.denoise, self.negative_label, self.negative_prompt):
+            widget.setVisible(mode == "sdxl")
+        self.current_architecture = mode
+        self.app_config["architecture"] = mode
+        self.on_diffusion_model_changed(self.diffusion_model.currentText())
+
+    def on_diffusion_model_changed(self, model):
+        if not model:
+            self.model_note.setText("Nenhum modelo encontrado na pasta desta arquitetura.")
+        elif self.architecture.currentData() == "sdxl":
+            self.model_note.setText("SDXL img2img: use um checkpoint XL e LoRAs SDXL compatíveis.")
+        else:
+            self.model_note.setText("Qwen3 4B automático." if klein_variant(model) == "4" else "Qwen3 8B automático.")
+        self.save_architecture_options()
+
     def choose_comfy_dir(self):
         folder = QFileDialog.getExistingDirectory(
             self, "Selecionar pasta principal do ComfyUI", self.comfy_dir_edit.text()
@@ -930,6 +1120,7 @@ class MainWindow(QMainWindow):
             self.comfy_dir = folder
             self.app_config["comfy_dir"] = folder
             save_app_config(self.app_config)
+            self.refresh_diffusion_models()
 
     def open_output(self):
         folder = Path(self.output_dir.text())
@@ -939,6 +1130,10 @@ class MainWindow(QMainWindow):
     def settings(self):
         if not self.seed.text().strip().isdigit():
             raise ValueError("A seed precisa ser um número inteiro.")
+        if not self.diffusion_model.currentText():
+            raise ValueError("Nenhum checkpoint/modelo selecionado.")
+        if self.architecture.currentData() == "flux":
+            klein_encoder(self.comfy_dir_edit.text().strip() or DEFAULT_COMFY_DIR, self.diffusion_model.currentText())
         return {
             "prompt": self.prompt.toPlainText().strip(),
             "megapixels": self.mp.value(),
@@ -947,6 +1142,10 @@ class MainWindow(QMainWindow):
             "seed": int(self.seed.text()),
             "random_seed": self.random_seed.isChecked(),
             "sampler": self.sampler.currentText(),
+            "architecture": self.architecture.currentData(),
+            "denoise": self.denoise.value(),
+            "negative_prompt": self.negative_prompt.text(),
+            "diffusion_model": self.diffusion_model.currentText(),
             "use_lora": self.use_lora.isChecked(),
             "lora_name": self.lora.currentText(),
             "lora_strength": self.lora_strength.value(),
@@ -980,7 +1179,7 @@ class MainWindow(QMainWindow):
         self.comfy_dir = settings["comfy_dir"]
         self.app_config["comfy_dir"] = self.comfy_dir
         self.app_config["output_dir"] = output
-        save_app_config(self.app_config)
+        self.save_architecture_options()
         self.worker = BatchWorker(self.files, settings, output, self.file_output_relpaths, self)
         self.worker.status.connect(self.status.setText)
         self.worker.progress.connect(self.on_progress)
