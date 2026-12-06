@@ -65,17 +65,21 @@ def save_app_config(data):
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     temp.replace(CONFIG_FILE)
 
+def normalize_comfy_dir(comfy_dir):
+    root = Path(str(comfy_dir).strip().strip('"')).expanduser()
+    if not (root / "main.py").is_file() and (root / "ComfyUI" / "main.py").is_file():
+        root = root / "ComfyUI"
+    return root.resolve()
+
 def resolve_comfy_python(comfy_dir):
-    root = Path(comfy_dir).expanduser()
-    candidates = [
-        root / "python_embeded" / "python.exe",
-        root / "python_embedded" / "python.exe",
-        root / "venv" / "Scripts" / "python.exe",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
+    root = normalize_comfy_dir(comfy_dir)
+    for base in (root, root.parent):
+        for sub in ("python_embeded", "python_embedded", "venv/Scripts", ".venv/Scripts"):
+            candidate = base / sub / "python.exe"
+            if candidate.is_file():
+                return candidate
     return None
+
 
 def unique_path(path: Path) -> Path:
     if not path.exists():
@@ -136,7 +140,7 @@ def build_workflow(template, p, image_name):
 class ComfyClient:
     def __init__(self, url=COMFY_URL, comfy_dir=None):
         self.url = url.rstrip("/")
-        self.comfy_dir = Path(comfy_dir or DEFAULT_COMFY_DIR).expanduser()
+        self.comfy_dir = normalize_comfy_dir(comfy_dir or DEFAULT_COMFY_DIR)
         self.session = requests.Session()
         self.client_id = str(uuid.uuid4())
 
@@ -154,21 +158,27 @@ class ComfyClient:
         if not self.comfy_dir.is_dir() or not (self.comfy_dir / "main.py").is_file():
             raise RuntimeError("A pasta selecionada não parece ser a pasta principal do ComfyUI (main.py não encontrado).")
         if python_exe is None:
-            raise RuntimeError("Não encontrei o Python do ComfyUI. Verifique se a pasta contém python_embeded\\python.exe ou venv\\Scripts\\python.exe.")
+            raise RuntimeError(f"Python do ComfyUI não encontrado. Pastas verificadas: {self.comfy_dir} e {self.comfy_dir.parent}.")
         log = self.comfy_dir / "user" / "flux2_editor_comfyui.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(log, "a", encoding="utf-8", errors="replace")
-        subprocess.Popen(
-            [str(python_exe), "-s", "main.py", "--windows-standalone-build",
-             "--listen", "127.0.0.1", "--port", "8188"],
-            cwd=str(self.comfy_dir), stdin=subprocess.DEVNULL, stdout=handle,
-            stderr=subprocess.STDOUT, creationflags=CREATE_NO_WINDOW, close_fds=True
-        )
+        args = [str(python_exe), "-s", str(self.comfy_dir / "main.py"),
+                "--listen", "127.0.0.1", "--port", "8188"]
+        portable = python_exe.parent.name.lower() in ("python_embeded", "python_embedded")
+        if portable:
+            args.append("--windows-standalone-build")
+        # Match the portable launcher working directory.
+        cwd = python_exe.parent.parent if portable else self.comfy_dir
+        with open(log, "a", encoding="utf-8", errors="replace") as handle:
+            process = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                stdout=handle, stderr=subprocess.STDOUT,
+                creationflags=CREATE_NO_WINDOW, close_fds=True)
         callback("Iniciando o ComfyUI em segundo plano…")
         deadline = time.time() + 300
         while time.time() < deadline:
             if self.ready():
                 return
+            if process.poll() is not None:
+                raise RuntimeError(f"ComfyUI encerrou com código {process.returncode}. Consulte: {log}")
             time.sleep(2)
         raise RuntimeError(f"O ComfyUI não iniciou. Consulte o log em: {log}")
 

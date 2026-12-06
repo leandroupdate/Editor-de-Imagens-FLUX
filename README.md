@@ -23,3 +23,7 @@ Os modelos de IA não são distribuídos neste repositório. Consulte suas respe
 ## Autor
 
 © 2026 Criado por [leandro.update](https://www.instagram.com/leandro.update/).
+
+## Versão 1.0.1
+
+Corrige a inicialização automática do ComfyUI: detecta o Python portátil na pasta superior, aceita a pasta raiz ou interna do ComfyUI e informa falhas de inicialização pelo log. Testado com a instalação portátil do autor.
